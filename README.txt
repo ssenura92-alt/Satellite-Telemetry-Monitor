@@ -50,23 +50,11 @@ Add the following dependency to the existing project's pom.xml if it is not alre
 
 Note: The TCP port is configured as 6000 because port 5000 was occupied in the development environment.
 
-## 5. Running the Satellite Clients
+## 5. Running Satellite Clients
 
-Copy the five Java files into the following package in the existing Maven project:
+For the four-laptop browser demonstration, run the Ground Station, API, frontend and managed satellite clients on Laptop 1 with `scripts/start-ground-station.ps1`. The Ground Station starts with zero registered satellites. On each remote laptop, select the assigned identity in the browser and click Connect; this starts only that satellite's client on Laptop 1. Use Disconnect to stop it. Laptops 2, 3 and 4 need only a modern browser and LAN access.
 
-`src/main/java/com/satellite/client/`
-
-Run SatelliteClient.java as a Java Application.
-
-Use the following program arguments to start individual satellite simulations:
-
-- SAT-01
-- SAT-02
-- SAT-03
-
-Each satellite should run as a separate Java application process.
-
-The Ground Station server must be running before starting the satellite clients.
+The standalone `scripts/start-satellite.ps1` launcher remains available for protocol testing on Laptop 1. Remote browser laptops must not run Java satellite clients.
 
 ## 6. Implemented Features
 

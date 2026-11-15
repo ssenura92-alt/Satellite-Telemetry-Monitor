@@ -10,9 +10,15 @@ public class TelemetryGenerator {
 
     private final String satelliteId;
     private final ObjectMapper objectMapper;
+    private final SatelliteConfig config;
 
     public TelemetryGenerator(String satelliteId) {
+        this(satelliteId, new SatelliteConfig(satelliteId));
+    }
+
+    public TelemetryGenerator(String satelliteId, SatelliteConfig config) {
         this.satelliteId = satelliteId;
+        this.config = config;
         this.objectMapper = new ObjectMapper();
     }
 
@@ -22,11 +28,11 @@ public class TelemetryGenerator {
 
         telemetry.put("type", "TELEMETRY");
         telemetry.put("satelliteId", satelliteId);
-        telemetry.put("temperature", randomDouble(20.0, 80.0));
-        telemetry.put("battery", randomDouble(10.0, 100.0));
+        telemetry.put("temperature", randomDouble(config.getMinimumTemperature(), config.getMaximumTemperature()));
+        telemetry.put("battery", config.getSimulatedBatteryLevel());
         telemetry.put("altitude", randomDouble(350.0, 450.0));
         telemetry.put("velocity", randomDouble(5.0, 8.0));
-        telemetry.put("signalStrength", randomDouble(50.0, 100.0));
+        telemetry.put("signalStrength", config.getSimulatedSignalStrength());
 
         return telemetry;
     }

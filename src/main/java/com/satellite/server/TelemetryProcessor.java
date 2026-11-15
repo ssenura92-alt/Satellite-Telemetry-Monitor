@@ -7,7 +7,15 @@ import com.google.gson.JsonParser;
 
 public class TelemetryProcessor {
 
+    private static volatile SatelliteStateService stateService = SatelliteManager.getDefaultStateService();
+
+    public static void setStateService(SatelliteStateService service) { stateService = service; SatelliteManager.setDefaultStateService(service); }
+
     public static void process(String message) {
+        process(message, null);
+    }
+
+    public static void process(String message, String sourceAddress) {
 
         try {
             JsonObject data = JsonParser
@@ -23,9 +31,19 @@ public class TelemetryProcessor {
                 return;
             }
 
+            SatelliteStateService.SatelliteView satellite = stateService.getSatellite(satelliteId);
+            boolean sourceMatches = sourceAddress == null
+                    || (satellite != null && sourceAddress.equals(remoteHost(satellite.remoteAddress())));
+            if (satellite == null || !satellite.connected() || !sourceMatches) {
+                System.out.println("Ignoring UDP packet from an unregistered satellite: " + satelliteId);
+                return;
+            }
+
             // Handle HEARTBEAT
             if ("HEARTBEAT".equals(type)) {
-                SatelliteActivityMonitor.heartbeatReceived(satelliteId);
+                stateService.heartbeat(satelliteId);
+                System.out.println(satelliteId + " heartbeat received.");
+                TelemetryLogger.logEvent(satelliteId, "HEARTBEAT_RECEIVED");
                 return;
             }
 
@@ -43,10 +61,11 @@ public class TelemetryProcessor {
             double signal = getNumber(data, "signalStrength");
 
             // Validate sensor ranges
-            if (battery < 0 || battery > 100
+            if (temperature < -100 || temperature > 150
+                    || battery < 0 || battery > 100
                     || signal < 0 || signal > 100
-                    || altitude < 0
-                    || velocity < 0) {
+                    || altitude < 0 || altitude > 100_000
+                    || velocity < 0 || velocity > 100) {
 
                 System.out.println("Invalid telemetry values!");
                 return;
@@ -61,8 +80,9 @@ public class TelemetryProcessor {
             System.out.println("Velocity: " + velocity + " km/s");
             System.out.println("Signal: " + signal + "%");
 
-            // Update satellite online status
-            SatelliteActivityMonitor.telemetryReceived(satelliteId);
+            var sample = new SatelliteStateService.TelemetrySample(
+                    java.time.Instant.now(), satelliteId, temperature, battery, altitude, velocity, signal);
+            stateService.telemetry(sample);
 
             // Check temperature and battery alerts
             AlertManager.checkAlerts(
@@ -71,15 +91,10 @@ public class TelemetryProcessor {
                     battery
             );
 
+            TelemetryLogger.logEvent(satelliteId, "TELEMETRY_RECEIVED");
+
             // Save telemetry to CSV
-            TelemetryLogger.logTelemetry(
-                    satelliteId,
-                    temperature,
-                    battery,
-                    altitude,
-                    velocity,
-                    signal
-            );
+            TelemetryLogger.logTelemetry(sample);
 
         } catch (RuntimeException e) {
             System.out.println(
@@ -87,6 +102,12 @@ public class TelemetryProcessor {
                     + e.getMessage()
             );
         }
+    }
+
+    private static String remoteHost(String address) {
+        if (address == null) return null;
+        int separator = address.lastIndexOf(':');
+        return separator < 0 ? address : address.substring(0, separator);
     }
 
     // Read a required string field

@@ -1,145 +1,65 @@
-
 package com.satellite.server;
 
-import java.util.concurrent.ConcurrentHashMap;
+import java.time.Instant;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 public class SatelliteActivityMonitor {
+    private static volatile long timeoutMs = SatelliteStateService.DEFAULT_OFFLINE_TIMEOUT_MS;
+    private static volatile SatelliteStateService stateService = SatelliteManager.getDefaultStateService();
+    private static ScheduledExecutorService scheduler = newScheduler();
+    private static boolean started;
 
-    // Satellite offline timeout = 5 seconds
-    private static final long TIMEOUT = 5000;
-
-    // Store satellite's last activity and online status
-    private static class SatelliteState {
-
-        long lastSeen;
-        boolean online;
-
-        SatelliteState(long lastSeen) {
-            this.lastSeen = lastSeen;
-            this.online = true;
-        }
+    public static synchronized void setStateService(SatelliteStateService service) {
+        stateService = service;
+        stateService.setOfflineTimeout(timeoutMs);
     }
 
-    // Store multiple satellites
-    private static final ConcurrentHashMap<String, SatelliteState>
-            satellites = new ConcurrentHashMap<>();
-
-    // Background scheduler for offline detection
-    private static final ScheduledExecutorService scheduler =
-            Executors.newSingleThreadScheduledExecutor();
-
-    private static boolean started = false;
-
-    // Start checking satellite status every second
-    public static synchronized void start() {
-
-        if (started) {
-            return;
-        }
-
-        started = true;
-
-        scheduler.scheduleAtFixedRate(
-                SatelliteActivityMonitor::checkOffline,
-                1,
-                1,
-                TimeUnit.SECONDS
-        );
-
-        System.out.println(
-                "Satellite Offline Monitoring Started!"
-        );
+    public static void setTimeout(long timeout) {
+        timeoutMs = timeout;
+        stateService.setOfflineTimeout(timeout);
     }
 
-    // Called whenever valid telemetry arrives
+    public static void checkOfflineNow() {
+        checkOffline();
+    }
+
+    public static void registered(String satelliteId) { }
+
     public static void telemetryReceived(String satelliteId) {
-
-        updateSatelliteActivity(satelliteId);
+        stateService.markOnline(satelliteId, Instant.now());
     }
 
-    // Called whenever a heartbeat arrives
     public static void heartbeatReceived(String satelliteId) {
-
-        updateSatelliteActivity(satelliteId);
-
-        System.out.println(
-                "[HEARTBEAT] " + satelliteId
-                + " - Received"
-        );
+        stateService.heartbeat(satelliteId, Instant.now());
     }
 
-    // Update satellite's last-seen time
-    private static void updateSatelliteActivity(
-            String satelliteId) {
+    public static synchronized void start() {
+        if (started && !scheduler.isShutdown()) return;
+        if (scheduler.isShutdown()) scheduler = newScheduler();
+        started = true;
+        scheduler.scheduleAtFixedRate(SatelliteActivityMonitor::checkOffline, 1, 1, TimeUnit.SECONDS);
+        System.out.println("Satellite Offline Monitoring Started!");
+    }
 
-        long now = System.currentTimeMillis();
+    public static synchronized void stop() {
+        scheduler.shutdownNow();
+        started = false;
+    }
 
-        satellites.compute(satelliteId, (id, state) -> {
-
-            // First time satellite is detected
-            if (state == null) {
-
-                System.out.println(
-                        "[ONLINE] " + id
-                        + " - Satellite detected"
-                );
-
-                return new SatelliteState(now);
-            }
-
-            // Satellite reconnects after being offline
-            if (!state.online) {
-
-                System.out.println(
-                        "[ONLINE] " + id
-                        + " - Connection restored"
-                );
-
-                TelemetryLogger.logEvent(
-                        id,
-                        "ONLINE_AGAIN"
-                );
-            }
-
-            state.lastSeen = now;
-            state.online = true;
-
-            return state;
+    private static ScheduledExecutorService newScheduler() {
+        return Executors.newSingleThreadScheduledExecutor(task -> {
+            Thread thread = new Thread(task, "Satellite-Offline-Monitor");
+            thread.setDaemon(true);
+            return thread;
         });
     }
 
-    // Check for satellites with no recent activity
     private static void checkOffline() {
-
-        long now = System.currentTimeMillis();
-
-        satellites.forEach((id, value) -> {
-
-            satellites.computeIfPresent(id, (key, state) -> {
-
-                if (state.online
-                        && now - state.lastSeen >= TIMEOUT) {
-
-                    state.online = false;
-
-                    System.out.println(
-                            "[OFFLINE] " + id
-                            + " - No telemetry or heartbeat "
-                            + "for 5 seconds"
-                    );
-
-                    TelemetryLogger.logEvent(
-                            id,
-                            "SATELLITE_OFFLINE"
-                    );
-                }
-
-                return state;
-            });
-        });
+        for (SatelliteStateService.LivenessTransition transition : stateService.refreshLiveness(Instant.now())) {
+            if ("OFFLINE".equals(transition.status()))
+                System.out.println("[OFFLINE] " + transition.satelliteId() + " - No telemetry or heartbeat for " + timeoutMs + " ms");
+        }
     }
 }
-

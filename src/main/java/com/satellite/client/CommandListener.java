@@ -3,7 +3,7 @@ package com.satellite.client;
 
 import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.PrintWriter;
+import java.io.OutputStream;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 
@@ -15,7 +15,7 @@ public class CommandListener implements Runnable {
 
     private final Socket socket;
     private final String satelliteId;
-    private final PrintWriter writer;
+    private final OutputStream output;
     private final BufferedReader reader;
     private final ObjectMapper objectMapper;
     private final SatelliteClient satelliteClient;
@@ -27,11 +27,7 @@ public class CommandListener implements Runnable {
         this.satelliteClient = satelliteClient;
         this.satelliteId = satelliteClient.getSatelliteId();
 
-        this.writer = new PrintWriter(
-                socket.getOutputStream(),
-                true,
-                StandardCharsets.UTF_8
-        );
+        this.output = socket.getOutputStream();
 
         this.reader = new BufferedReader(
                 new java.io.InputStreamReader(
@@ -51,7 +47,13 @@ public class CommandListener implements Runnable {
             while (!socket.isClosed()
                     && (message = reader.readLine()) != null) {
 
-                JsonNode commandMessage = objectMapper.readTree(message);
+                JsonNode commandMessage;
+                try {
+                    commandMessage = objectMapper.readTree(message);
+                } catch (IOException | RuntimeException error) {
+                    System.err.println(satelliteId + " ignored malformed TCP message: " + failureReason(error));
+                    continue;
+                }
 
                 String messageType =
                         commandMessage.path("type").asText();
@@ -72,9 +74,54 @@ public class CommandListener implements Runnable {
                             satelliteId + " received command: " + command
                     );
 
-                    String status = processCommand(command);
-
-                    sendAcknowledgement(status);
+                    CommandOutcome outcome;
+                    try {
+                        outcome = processCommand(command);
+                    } catch (RuntimeException error) {
+                        String reason = failureReason(error);
+                        System.err.println(satelliteId + " command failed: " + reason);
+                        outcome = new CommandOutcome("FAILED", reason);
+                    }
+                    sendAcknowledgement(outcome.status(), commandMessage.path("commandId").asText(null), outcome.error());
+                } else if ("CONFIG_UPDATE".equals(messageType)) {
+                    String targetSatellite = commandMessage.path("satelliteId").asText();
+                    String commandId = commandMessage.path("commandId").asText();
+                    if (!satelliteId.equals(targetSatellite)) continue;
+                    JsonNode config = commandMessage.path("config");
+                    String status = "FAILED";
+                    String error = null;
+                    try {
+                        if (config.hasNonNull("telemetryMode")) {
+                            satelliteClient.applyConfiguration(config.path("telemetryIntervalMs").asLong(),
+                                    config.path("heartbeatIntervalMs").asLong(), config.path("minimumTemperature").asDouble(),
+                                    config.path("maximumTemperature").asDouble(), config.path("simulatedBatteryLevel").asDouble(),
+                                    config.path("simulatedSignalStrength").asDouble(), config.path("telemetryMode").asText());
+                        } else {
+                            satelliteClient.applyConfiguration(config.path("telemetryIntervalMs").asLong(),
+                                    config.path("heartbeatIntervalMs").asLong(), config.path("minimumTemperature").asDouble(),
+                                    config.path("maximumTemperature").asDouble(), config.path("simulatedBatteryLevel").asDouble(),
+                                    config.path("simulatedSignalStrength").asDouble());
+                        }
+                        status = "SUCCESS";
+                    } catch (RuntimeException e) {
+                        error = failureReason(e);
+                        System.err.println("Configuration rejected: " + error);
+                    }
+                    sendAcknowledgement(status, commandId, error);
+                } else if ("MANUAL_TELEMETRY".equals(messageType)) {
+                    String targetSatellite = commandMessage.path("satelliteId").asText();
+                    String commandId = commandMessage.path("commandId").asText();
+                    if (!satelliteId.equals(targetSatellite)) continue;
+                    String status = "FAILED";
+                    String error = null;
+                    try {
+                        satelliteClient.submitManualTelemetry(commandMessage.path("telemetry"));
+                        status = "SUCCESS";
+                    } catch (IOException | RuntimeException e) {
+                        error = failureReason(e);
+                        System.err.println("Manual telemetry rejected: " + error);
+                    }
+                    sendAcknowledgement(status, commandId, error);
                 }
             }
 
@@ -85,74 +132,73 @@ public class CommandListener implements Runnable {
                                 + e.getMessage()
                 );
             }
+        } finally {
+            satelliteClient.commandConnectionClosed();
         }
     }
 
-    private String processCommand(String command) {
+    private CommandOutcome processCommand(String command) {
 
-        switch (command.toUpperCase()) {
+        switch (command.toUpperCase(java.util.Locale.ROOT)) {
 
             case "RESTART":
+                satelliteClient.restartSimulation();
                 System.out.println(
                         satelliteId + " restarting simulation."
                 );
-                return "SUCCESS";
+                return new CommandOutcome("SUCCESS", null);
 
             case "STATUS":
                 System.out.println(
                         satelliteId + " status requested."
                 );
-                return "SUCCESS";
+                return new CommandOutcome("SUCCESS", null);
 
             case "PAUSE":
                 satelliteClient.pauseTelemetry();
                 System.out.println(
                         satelliteId + " telemetry paused."
                 );
-                return "SUCCESS";
+                return new CommandOutcome("SUCCESS", null);
 
             case "RESUME":
                 satelliteClient.resumeTelemetry();
                 System.out.println(
                         satelliteId + " telemetry resumed."
                 );
-                return "SUCCESS";
+                return new CommandOutcome("SUCCESS", null);
 
             default:
                 System.out.println("Unknown command: " + command);
-                return "FAILED";
+                return new CommandOutcome("FAILED", "Unsupported command: " + command);
         }
     }
 
-    private void sendAcknowledgement(String status) {
+    private void sendAcknowledgement(String status, String commandId) {
+        sendAcknowledgement(status, commandId, null);
+    }
 
-        try {
-            ObjectNode acknowledgement =
-                    objectMapper.createObjectNode();
+    private void sendAcknowledgement(String status, String commandId, String error) throws IOException {
+        ObjectNode acknowledgement = objectMapper.createObjectNode();
+        acknowledgement.put("type", "ACK");
+        acknowledgement.put("satelliteId", satelliteId);
+        acknowledgement.put("status", status);
+        if (commandId != null && !commandId.isBlank()) acknowledgement.put("commandId", commandId);
+        if (error != null && !error.isBlank()) acknowledgement.put("error", error);
 
-            acknowledgement.put("type", "ACK");
-            acknowledgement.put("satelliteId", satelliteId);
-            acknowledgement.put("status", status);
-
-            writer.println(
-                    objectMapper.writeValueAsString(acknowledgement)
-            );
-
-            if (writer.checkError()) {
-                System.err.println(
-                        "Failed to send ACK from " + satelliteId
-                );
-                return;
-            }
-
-            System.out.println(
-                    satelliteId + " sent ACK: " + status
-            );
-
-        } catch (IOException e) {
-            System.err.println(
-                    "ACK error: " + e.getMessage()
-            );
+        byte[] message = objectMapper.writeValueAsString(acknowledgement).getBytes(StandardCharsets.UTF_8);
+        synchronized (socket) {
+            output.write(message);
+            output.write(System.lineSeparator().getBytes(StandardCharsets.UTF_8));
+            output.flush();
         }
+        System.out.println(satelliteId + " sent ACK: " + status);
+    }
+
+    private record CommandOutcome(String status, String error) { }
+
+    private static String failureReason(Throwable error) {
+        String message = error.getMessage();
+        return message == null || message.isBlank() ? error.getClass().getSimpleName() : message;
     }
 }

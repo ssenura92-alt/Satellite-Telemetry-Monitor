@@ -17,13 +17,13 @@ Communication uses:
 | TCP Port | 6000 |
 | UDP Port | 5001 |
 | Host (local testing) | localhost |
-| Satellite IDs | SAT-01, SAT-02, SAT-03 |
+| Satellite IDs | `SAT-` followed by two digits |
 | Telemetry interval | 1 second |
 | Heartbeat interval | 2 seconds |
 | Offline timeout | 5 seconds |
 | Message format | JSON |
 
-Note: The original proposal used TCP port 5000. Port 6000 is currently used because port 5000 is occupied on the Member 1 development computer. All members must use the same agreed TCP port during integration.
+The default ports are retained for compatibility. Temporary overrides use the Java system properties `satellite.tcp.port` and `satellite.udp.port`.
 
 ### 3. TCP Communication
 
@@ -54,11 +54,39 @@ Example:
 {
   "type": "COMMAND",
   "satelliteId": "SAT-01",
+  "commandId": "f48f0d46-51f4-4acf-bd3e-85e2c67ea1c8",
   "command": "RESTART"
 }
 ```
 
-#### 3.3 Command Acknowledgement
+Command identifiers are unique per request and are included in the acknowledgement.
+
+#### 3.3 Remote Configuration
+
+The Ground Station sends a configuration update to the selected connected satellite over the
+existing TCP session.
+
+```json
+{
+  "type": "CONFIG_UPDATE",
+  "satelliteId": "SAT-01",
+  "commandId": "b8ce9584-974b-4a74-8c20-a0e8c29b3ab4",
+  "config": {
+    "telemetryIntervalMs": 1000,
+    "heartbeatIntervalMs": 2000,
+    "minimumTemperature": -20,
+    "maximumTemperature": 45,
+    "simulatedBatteryLevel": 80,
+    "simulatedSignalStrength": 75
+  }
+}
+```
+
+The satellite validates and applies the values before returning an ACK with the same
+`commandId`. The Ground Station treats the configuration as effective only after a `SUCCESS`
+ACK. A rejected or timed-out request leaves the last confirmed configuration unchanged.
+
+#### 3.4 Command Acknowledgement
 
 After processing a command, the satellite sends an acknowledgement.
 
@@ -68,6 +96,7 @@ Example:
 {
   "type": "ACK",
   "satelliteId": "SAT-01",
+  "commandId": "f48f0d46-51f4-4acf-bd3e-85e2c67ea1c8",
   "status": "SUCCESS"
 }
 ```
@@ -126,20 +155,20 @@ The Ground Station monitoring component should identify inactive satellites when
 
 ### 5. Remote Command Types
 
-Initial proposed commands:
+Supported commands:
 
 | Command | Description |
 |---|---|
-| RESTART | Reset simulated satellite values |
-| STATUS | Return current satellite status |
+| RESTART | Reset the satellite simulation configuration to its client defaults and resume telemetry |
+| STATUS | Report that a status request was received |
 | PAUSE | Pause telemetry transmission |
 | RESUME | Resume telemetry transmission |
 
-Additional commands and their payloads can be agreed upon during implementation.
+Command delivery is recorded in memory by command ID and progresses through PENDING, ACKNOWLEDGED, FAILED or TIMEOUT. The command ACK confirms command processing; STATUS does not currently return a structured status payload.
 
 ### 6. Shared Satellite State
 
-Proposed shared satellite information structure:
+The Ground Station exposes a thread-safe shared satellite state containing:
 
 | Field | Description |
 |---|---|
@@ -150,40 +179,27 @@ Proposed shared satellite information structure:
 | lastHeartbeatTime | Time of last heartbeat |
 | lastTelemetryTime | Time of last telemetry packet |
 
-Member 1 manages satellite registration and TCP connections.
-
-Member 3 should use the same shared satellite state to update telemetry and monitoring information rather than maintaining a conflicting duplicate satellite list.
-
-The shared interface and thread-safety approach must be confirmed by Members 1 and 3 before integration.
+TCP registration controls which satellite IDs may send UDP packets. A UDP packet is accepted only when its satellite has an active TCP registration and its source address matches the registered client address.
 
 ### 7. Team Responsibilities
 
-**Member 1 – Ground Station Server**
-- TCP server and connection management.
-- Satellite registration.
-- Remote command delivery.
-- ACK reception.
-
-**Member 2 – Satellite Client**
-- Satellite simulation.
-- TCP registration and command listener.
-- UDP telemetry transmission.
-- Heartbeat transmission.
-- Command acknowledgement.
-
-**Member 3 – UDP Receiver and Monitoring**
-- UDP telemetry reception.
-- Telemetry validation and processing.
-- Health monitoring and alerts.
-- Offline detection.
-- Telemetry and event logging.
+The root Maven application starts TCP, UDP, the REST API, offline monitoring and CSV logging together. Satellite clients are launched as separate Java processes.
 
 ### 8. Integration Notes
 
 - All members use Java 21, Eclipse IDE and Maven.
 - All messages use JSON.
 - TCP messages are newline-delimited.
-- All members must use the same communication ports and agreed message formats.
-- Changes to this specification should be communicated to all team members.
+- The offline timeout defaults to 5000 ms and can be updated in station configuration at runtime.
+- Satellite telemetry and heartbeat intervals and simulation values are updated per satellite over TCP and take effect in confirmed state only after a successful correlated ACK.
+- Station defaults apply to new registrations. Updating station defaults does not modify active satellites.
+- Alerts are read-only through the initial REST API. No authentication or transport encryption is configured.
 
-**Document status:** Initial protocol proposal. Shared-state design, command formats and final network settings require team confirmation.
+The root Maven project is the primary Java build. Runtime overrides are available through
+`-Dsatellite.tcp.port` and `-Dsatellite.udp.port`; defaults remain TCP 6000 and UDP 5001.
+
+**Document status:** Implemented TCP/UDP protocol and REST/SSE integration contract.
+
+### 9. REST and Live Events
+
+The HTTP API runs alongside the existing network services under `/api/v1`. It exposes dashboard and satellite views, telemetry history, alerts, events, command submission/history, and station and satellite configuration. `GET /api/v1/stream` emits named Server-Sent Events for live satellite, telemetry, heartbeat, offline, alert, command, and configuration changes.

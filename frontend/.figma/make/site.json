@@ -1,0 +1,10 @@
+{
+  "description": "Monitor satellite health, telemetry, alerts, and commands from a mission control dashboard, with tools for operators to manage ground station and satellite configurations.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}

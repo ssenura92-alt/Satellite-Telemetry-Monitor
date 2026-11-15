@@ -22,10 +22,10 @@ public class UDPSender {
         this.socket = new DatagramSocket();
 
         this.groundStationAddress = InetAddress.getByName(
-                SatelliteConfig.GROUND_STATION_HOST
+                config.getGroundStationHost()
         );
 
-        this.udpPort = SatelliteConfig.UDP_PORT;
+        this.udpPort = config.getUdpPort();
         this.objectMapper = new ObjectMapper();
     }
 
